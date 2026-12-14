@@ -1,0 +1,6 @@
+defaults:
+  timeout: 10
+  user_agent: curl-helpers/1.0
+output:
+  show_headers: false
+  color: auto
