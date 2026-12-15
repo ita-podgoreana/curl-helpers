@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# httpget: thin curl wrapper that prints status code and timing.
+set -u
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd)
+
+# shellcheck source=../lib/config.sh
+. "$ROOT_DIR/lib/config.sh"
+# shellcheck source=../lib/format.sh
+. "$ROOT_DIR/lib/format.sh"
+
+usage() {
+  cat <<'USAGE'
+usage: httpget [options] URL
+
+options:
+  -X METHOD    HTTP method (default GET)
+  -H HEADER    extra request header, repeatable
+  -d DATA      request body
+  -t SECONDS   request timeout
+  -c FILE      config file
+  -q           quiet mode, print only the code and timing
+  -j           print the summary as JSON
+  -h           show this help
+
+exit codes:
+  0  request finished with a 2xx or 3xx status
+  1  request finished with a 4xx or 5xx status
+  2  usage error or transport failure
+USAGE
+}
+
+config_file="$ROOT_DIR/config/curl_helpers.yml"
+method="GET"
+timeout=""
+data=""
+quiet=0
+json=0
+headers=()
+
+while getopts ":X:H:d:t:c:qjh" opt; do
+  case $opt in
+    X) method=$OPTARG ;;
+    H) headers+=("$OPTARG") ;;
+    d) data=$OPTARG ;;
+    t) timeout=$OPTARG ;;
+    c) config_file=$OPTARG ;;
+    q) quiet=1 ;;
+    j) json=1 ;;
+    h) usage; exit 0 ;;
+    :) printf 'httpget: option -%s needs a value\n' "$OPTARG" >&2; exit 2 ;;
+    \?) printf 'httpget: unknown option -%s\n' "$OPTARG" >&2; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+if [ "$#" -ne 1 ]; then
+  usage >&2
+  exit 2
+fi
+
+url=$1
+
+if [ -r "$config_file" ]; then
+  ch_load_config "$config_file" || true
+fi
+
+if [ -z "$timeout" ]; then
+  timeout=$CH_DEFAULTS_TIMEOUT
+fi
+
+case $timeout in
+  ''|*[!0-9]*)
+    printf 'httpget: timeout must be a positive integer\n' >&2
+    exit 2
+    ;;
+esac
+
+tmp_body=$(mktemp) || {
+  printf 'httpget: cannot create a temporary file\n' >&2
+  exit 2
+}
+trap 'rm -f "$tmp_body"' EXIT
+
+curl_args=(-sS -o "$tmp_body" -X "$method" --max-time "$timeout" -A "$CH_DEFAULTS_USER_AGENT")
+for header in ${headers[@]+"${headers[@]}"}; do
+  curl_args+=(-H "$header")
+done
+if [ -n "$data" ]; then
+  curl_args+=(--data "$data")
+fi
+
+if ! result=$(curl "${curl_args[@]}" -w '%{http_code} %{time_total}' "$url"); then
+  printf 'httpget: request failed: %s\n' "$url" >&2
+  exit 2
+fi
+
+code=${result%% *}
+elapsed=${result##* }
+class=$(ch_status_class "$code")
+seconds=$(ch_format_seconds "$elapsed")
+
+if [ "$json" -eq 1 ]; then
+  printf '{"url":"%s","status":"%s","seconds":"%s","class":"%s"}\n' \
+    "$url" "$code" "$seconds" "$class"
+elif [ "$quiet" -eq 1 ]; then
+  printf '%s %s\n' "$code" "$seconds"
+else
+  printf '%s %s\n' "$(ch_colorize "$class" "$code")" "$seconds"
+  if [ "$CH_OUTPUT_SHOW_HEADERS" = "true" ]; then
+    sed -n '1,20p' "$tmp_body"
+  fi
+fi
+
+case $class in
+  ok|redirect) exit 0 ;;
+  *) exit 1 ;;
+esac
