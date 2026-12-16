@@ -1,3 +1,5 @@
+# Defaults for the httpget wrapper.
+# Flat keys and one level of nesting are supported.
 defaults:
   timeout: 10
   user_agent: curl-helpers/1.0
